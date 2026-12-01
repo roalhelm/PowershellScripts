@@ -304,25 +304,25 @@ finally {
             Write-Host "10) Create diagnostic logs"
             $logs = "C:\ProgramData\Microsoft\IntuneManagementExtension\Logs"
             $OldLogs = "$logs\logs*.zip"
-            # Download into a folder that only SYSTEM and Administrators can write to.
-            # A folder directly under C:\ inherits "Modify" for Authenticated Users,
-            # which would let a standard user swap the EXE before it runs as SYSTEM.
-            $dir = Join-Path $env:ProgramData "RepairWinUpdate"
-            if (-not (Test-Path -Path $dir)) {
-                New-Item -Path $dir -ItemType Directory -Force | Out-Null
-            }
+            # Download into a fresh folder with an unpredictable name that only SYSTEM and
+            # Administrators can write to. A folder directly under C:\ inherits "Modify"
+            # for Authenticated Users, and a fixed folder name could be pre-created (and
+            # owned) by a standard user, who could then swap the EXE before it runs as SYSTEM.
+            # Every step uses -ErrorAction Stop so the script never runs the file unprotected.
+            $dir = Join-Path $env:ProgramData ("RepairWinUpdate-" + [guid]::NewGuid().ToString("N"))
+            New-Item -Path $dir -ItemType Directory -ErrorAction Stop | Out-Null
             $acl = New-Object System.Security.AccessControl.DirectorySecurity
+            $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")))
             $acl.SetAccessRuleProtection($true, $false)
             foreach ($sid in @("S-1-5-18", "S-1-5-32-544")) {
                 $identity = New-Object System.Security.Principal.SecurityIdentifier($sid)
                 $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")
                 $acl.AddAccessRule($rule)
             }
-            Set-Acl -Path $dir -AclObject $acl
+            Set-Acl -Path $dir -AclObject $acl -ErrorAction Stop
 
             $url = "https://go.microsoft.com/fwlink/?linkid=870142"
             $file = Join-Path $dir "SetupDiag.exe"
-            if (Test-Path -Path $file) { Remove-Item -Path $file -Force }
             $webClient = New-Object System.Net.WebClient
             $webClient.DownloadFile($url, $file)
 
@@ -338,6 +338,7 @@ finally {
                 {Remove-Item -Path $OldLogs -Force -Recurse}
 
             & $file /Output:"$logs\#Windows Updates - Diagnostics.log"
+            Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue
             }
         catch {Write-Output "Diagnostic log creation failed. Check logs"}
         # Step 13 (scheduled midnight reboot task) has been removed as requested.
