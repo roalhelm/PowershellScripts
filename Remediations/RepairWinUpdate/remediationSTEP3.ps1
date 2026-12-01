@@ -304,17 +304,40 @@ finally {
             Write-Host "10) Create diagnostic logs"
             $logs = "C:\ProgramData\Microsoft\IntuneManagementExtension\Logs"
             $OldLogs = "$logs\logs*.zip"
-            $dir = "C:\BH IT\"
-            $webClient = New-Object System.Net.WebClient
+            # Download into a folder that only SYSTEM and Administrators can write to.
+            # A folder directly under C:\ inherits "Modify" for Authenticated Users,
+            # which would let a standard user swap the EXE before it runs as SYSTEM.
+            $dir = Join-Path $env:ProgramData "RepairWinUpdate"
+            if (-not (Test-Path -Path $dir)) {
+                New-Item -Path $dir -ItemType Directory -Force | Out-Null
+            }
+            $acl = New-Object System.Security.AccessControl.DirectorySecurity
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($sid in @("S-1-5-18", "S-1-5-32-544")) {
+                $identity = New-Object System.Security.Principal.SecurityIdentifier($sid)
+                $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")
+                $acl.AddAccessRule($rule)
+            }
+            Set-Acl -Path $dir -AclObject $acl
+
             $url = "https://go.microsoft.com/fwlink/?linkid=870142"
-            $file = "$($dir)\SetupDiag.exe"
-            $webClient.DownloadFile($url,$file)
-            
+            $file = Join-Path $dir "SetupDiag.exe"
+            if (Test-Path -Path $file) { Remove-Item -Path $file -Force }
+            $webClient = New-Object System.Net.WebClient
+            $webClient.DownloadFile($url, $file)
+
+            # Only run the file if it carries a valid Microsoft signature.
+            $signature = Get-AuthenticodeSignature -FilePath $file
+            if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notmatch "O=Microsoft Corporation") {
+                Remove-Item -Path $file -Force -ErrorAction SilentlyContinue
+                throw "SetupDiag.exe signature check failed: $($signature.Status)"
+            }
+
             $checkLogs = Test-Path -Path $OldLogs
             if  ($checkLogs -eq $true)
                 {Remove-Item -Path $OldLogs -Force -Recurse}
 
-            ."$file" /Output:"$logs\#Windows Updates - Diagnostics.log"
+            & $file /Output:"$logs\#Windows Updates - Diagnostics.log"
             }
         catch {Write-Output "Diagnostic log creation failed. Check logs"}
         # Step 13 (scheduled midnight reboot task) has been removed as requested.
